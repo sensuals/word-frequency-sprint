@@ -1,13 +1,13 @@
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+const { readdirSync, readFileSync, writeFileSync } = require('node:fs');
 
 const name = readdirSync('/input')[0];
 const buf = readFileSync('/input/' + name);
 const n = buf.length;
 
-// Open-addressing table for words up to 10 letters. A word packs into one
-// exact double: five bits per letter, values 1..26, so 10 letters stay
-// under 2^50 and every packed key is unique. Longer words are rare in
-// this corpus shape and go through a plain Map keyed by the word itself.
+// A word of at most ten letters packs into one exact number, five bits
+// per letter with values 1..26, so counting needs no string per
+// occurrence. Packed keys count in an open-addressing table over typed
+// arrays; the rare longer word falls back to a Map keyed by itself.
 let cap = 4096;
 while (cap < n / 12 && cap < 524288) cap <<= 1;
 const mask = cap - 1;
@@ -15,33 +15,32 @@ const keys = new Float64Array(cap);
 const counts = new Int32Array(cap);
 const longWords = new Map();
 
-let key = 0;
-let hash = 0;
-let len = 0;
-let start = 0;
-
-for (let i = 0; i <= n; i++) {
-  const c = i < n ? buf[i] : 0;
-  if (c >= 97 && c <= 122) {
-    if (len === 0) start = i;
+// Two tight loops: skip whitespace, then scan one word. The input is
+// lowercase a-z separated by whitespace, so any byte under 97 separates.
+let i = 0;
+while (i < n) {
+  while (i < n && buf[i] < 97) i++;
+  if (i >= n) break;
+  const start = i;
+  let key = 0;
+  let len = 0;
+  while (i < n) {
+    const c = buf[i];
+    if (c < 97) break;
+    key = key * 32 + (c - 96);
     len++;
-    if (len <= 10) key = key * 32 + (c - 96);
-    hash = (Math.imul(hash, 33) ^ c) | 0;
-  } else if (len > 0) {
-    if (len <= 10) {
-      let slot = hash & mask;
-      while (keys[slot] !== 0 && keys[slot] !== key) {
-        slot = (slot + 1) & mask;
-      }
-      keys[slot] = key;
-      counts[slot]++;
-    } else {
-      const word = buf.toString('latin1', start, start + len);
-      longWords.set(word, (longWords.get(word) || 0) + 1);
+    i++;
+  }
+  if (len <= 10) {
+    let slot = Math.imul(key, 2654435761) & mask;
+    while (keys[slot] !== 0 && keys[slot] !== key) {
+      slot = (slot + 1) & mask;
     }
-    key = 0;
-    hash = 0;
-    len = 0;
+    keys[slot] = key;
+    counts[slot]++;
+  } else {
+    const word = buf.toString('latin1', start, i);
+    longWords.set(word, (longWords.get(word) || 0) + 1);
   }
 }
 
@@ -55,10 +54,9 @@ function unpack(packed) {
   return letters.reverse().join('');
 }
 
-// Keep the best ten seen so far. Most distinct words have a small count
-// and are rejected by one comparison against the current tenth place;
-// the word itself is only decoded when a tie needs the lexicographic
-// order decided.
+// Keep the best ten seen so far, count descending then word ascending.
+// Most distinct words are rejected by one comparison against the current
+// tenth place before their word is ever decoded.
 const top = [];
 
 function consider(word, count) {
